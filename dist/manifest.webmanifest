@@ -1,0 +1,5 @@
+{
+ "id":"./","name":"Mojo’s Poker","short_name":"Mojo’s Poker","start_url":"./","scope":"./",
+ "display":"standalone","orientation":"any","theme_color":"#120c20","background_color":"#120c20",
+ "icons":[{"src":"./mojo-192.png","sizes":"192x192","type":"image/png"},{"src":"./mojo-512.png","sizes":"512x512","type":"image/png"},{"src":"./mojo-1024.png","sizes":"1024x1024","type":"image/png","purpose":"maskable"}]
+}
