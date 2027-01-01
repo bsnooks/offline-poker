@@ -1,5 +1,5 @@
 import {createField,finishRound,capacity,fieldSize} from './series.js'
-import {choose,decide,assignTraits,volunteer} from './opponent.js'
+import {choose,decide,assignTraits,volunteer,requestedRuns} from './opponent.js'
 import {score,describe,face,bestFive} from './rank.js'
 
 export const money = n => n.toLocaleString('en-US')
@@ -110,7 +110,7 @@ export class Game {
   get street(){return this.ended?(this.showdown?'Showdown':'Hand over'):['Pre-flop','','','Flop','Turn','River'][this.board.length]}
   get acting(){return this.players[this.actor]}
   get headsUp(){
-    return !this.ended&&!this.cashedOut&&!this.hero.fold&&this.hero.hole.length===2&&this.live.length===2
+    return !this.runLimit&&!this.ended&&!this.cashedOut&&!this.hero.fold&&this.hero.hole.length===2&&this.live.length===2
   }
   get oddsPrice(){
     return this.rules.tournament||this.oddsPaid?0:revealPrice(this.pot,this.big)
@@ -140,10 +140,15 @@ export class Game {
     this.log.push('You paid '+winner.name+' '+money(price)+' to show · '+winner.hole.map(face).join(' '))
     return true
   }
-  get winningHands(){
+  get winningHands(){return this.handsForRun(0)}
+  handsForRun(index){
     if(!this.ended||!this.showdown)return []
-    return this.live.filter(p=>p.won>0).sort((a,b)=>b.won-a.won).map(p=>({
-      player:p, cards:bestFive(p.hole,this.board)
+    const run=this.runouts?.[index],board=run?.board??this.board
+    const awards=run?.pots.flat()
+    return this.live.map(player=>({
+      player,amount:run?sum(awards,a=>a.id===player.id?a.amount:0):player.won
+    })).filter(w=>w.amount>0).sort((a,b)=>b.amount-a.amount).map(w=>({
+      ...w,cards:bestFive(w.player.hole,board),score:score(w.player.hole.concat(board))
     }))
   }
   get limits(){
@@ -173,6 +178,9 @@ export class Game {
     if(r.tournament&&!this.virtual)this.level=Math.min(this.levels.length-1,Math.floor((this.timed?this.elapsed:this.hand)/this.duration))
     this.hand++
     this.board=[]
+    this.runLimit=null
+    this.runouts=null
+    this.sharedCount=0
     this.deck=shuffled()
     this.log=this.field?[this.field.note,`Table ${this.tableNumber} · ${this.field.remaining} players left`].filter(Boolean):[]
     this.lastAction=null
@@ -255,7 +263,7 @@ export class Game {
     this.act(move)
   }
   act(move){
-    if(this.ended)return
+    if(this.ended||this.runLimit)return
     const {call,min,max,raise}=this.limits
     const i=this.actor
     if(move==='check'&&call!==0)return
@@ -288,7 +296,21 @@ export class Game {
         if(need.length){this.actor=this.next(last,need);return}
       }
       if(this.board.length===5)return this.settle()
-      this.board.push(...this.deck.splice(-(!this.board.length?3:1)))
+      // With two stacks still able to bet, side-pot action must continue.
+      // A lone stack facing a call has already been given its turn above.
+      if(!this.rules.tournament&&active.length<=1){
+        this.returnUncalled()
+        this.actor=null
+        const requests=this.live.filter(p=>p.id).map(p=>{
+          const count=requestedRuns(p.style)
+          this.log.push(p.name+' · Requests '+count+' runs')
+          return count
+        })
+        this.runLimit=Math.min(...requests)
+        if(this.hero.fold)this.chooseRuns(this.runLimit)
+        return
+      }
+      this.dealStreet(this.board)
       this.log.push(this.street+' · '+this.board.map(face).join(' '))
       this.streetRaises=0
       this.current=0; this.increment=this.big
@@ -298,6 +320,49 @@ export class Game {
         if(!p.fold&&p.stack)p.status=''
       }
     }
+  }
+  dealStreet(board){
+    board.push(...this.deck.splice(board.length?-1:-3))
+  }
+  chooseRuns(count){
+    if(!this.runLimit||this.ended||this.cashedOut||!Number.isInteger(count)||count<1||count>this.runLimit)return false
+    this.runLimit=null
+    this.sharedCount=this.board.length
+    this.log.push(count===1?'Run it once':'Run it '+count+' times')
+    const boards=Array.from({length:count},()=>{
+      const board=this.board.slice()
+      while(board.length<5)this.dealStreet(board)
+      return board
+    })
+    this.board=boards[0]
+    if(count===1)this.log.push('Board · '+this.board.map(face).join(' '))
+    this.settle(boards)
+    return true
+  }
+  returnUncalled(){
+    const [first,second]=[...this.players].sort((a,b)=>b.paid-a.paid)
+    const excess=first.paid-second.paid
+    if(excess>0){
+      first.stack+=excess
+      first.paid-=excess
+      first.round=Math.max(0,first.round-excess)
+      this.log.push(first.name+' · Returned '+money(excess))
+    }
+  }
+  sidePots(){
+    const pots=[]
+    let floor=0
+    for(const level of [...new Set(this.players.map(p=>p.paid))].filter(Boolean).sort((a,b)=>a-b)){
+      const contributors=this.players.filter(p=>p.paid>=level)
+      const chips=contributors.length*(level-floor)
+      floor=level
+      const eligible=contributors.filter(p=>!p.fold)
+      // A folded contribution adds dead money, not a new eligibility tier.
+      const prior=pots.at(-1)
+      if(prior&&prior.eligible.length===eligible.length)prior.chips+=chips
+      else pots.push({chips,eligible})
+    }
+    return pots
   }
   voluntaryShows(){
     if(!this.ended)return
@@ -312,38 +377,47 @@ export class Game {
       }
     }
   }
-  settle(){
+  settle(boards){
+    // For an all-in offer, the pot was already corrected before the choice.
+    if(!boards){
+      this.returnUncalled()
+      boards=[this.board]
+    }
     this.ended=true
     this.showdown=this.live.length>1
-    if(this.showdown)for(const p of this.live){
-      p.score=score([...p.hole,...this.board])
-      this.log.push(p.name+' · '+p.hole.map(face).join(' ')+' · '+describe(p.score))
-    }
-    let floor=0
-    for(const level of [...new Set(this.players.map(p=>p.paid))].filter(Boolean).sort((a,b)=>a-b)){
-      const contributors=this.players.filter(p=>p.paid>=level)
-      const chips=contributors.length*(level-floor)
-      floor=level
-      if(contributors.length===1){
-        const p=contributors[0]
-        p.stack+=chips;p.paid-=chips
-        this.log.push(p.name+' · Returned '+money(chips))
-        continue
+    const pots=this.sidePots()
+    const order=p=>(p.id-this.dealer-1+this.players.length)%this.players.length
+    const share=(chips,n,i)=>Math.floor(chips/n)+Number(i<chips%n)
+    this.runouts=boards.length>1?[]:null
+    boards.forEach((board,index)=>{
+      if(this.runouts)this.log.push('Run '+(index+1)+' · '+board.map(face).join(' '))
+      const scores=[]
+      if(this.showdown)for(const p of this.live){
+        scores[p.id]=score(p.hole.concat(board))
+        if(!index)p.score=scores[p.id]
+        this.log.push(p.name+' · '+p.hole.map(face).join(' ')+' · '+describe(scores[p.id]))
       }
-      const eligible=contributors.filter(p=>!p.fold)
-      const best=Math.max(...eligible.map(p=>p.score))
-      const winners=this.showdown?eligible.filter(p=>p.score===best):this.live
-      const order=p=>(p.id-this.dealer-1+this.players.length)%this.players.length
-      winners.sort((a,b)=>order(a)-order(b)).forEach((p,i)=>{
-        const amount=Math.floor(chips/winners.length)+(i<chips%winners.length?1:0)
-        p.stack+=amount;p.won+=amount
+      const payouts=pots.map(({chips,eligible},potIndex)=>{
+        // Divide each pot across boards first, then split that share among
+        // its winners. Odd chips go to earlier boards, then left of dealer.
+        const portion=share(chips,boards.length,index)
+        const best=Math.max(...eligible.map(p=>scores[p.id]))
+        const winners=this.showdown?eligible.filter(p=>scores[p.id]===best):this.live
+        return winners.sort((a,b)=>order(a)-order(b)).map((p,i)=>{
+          const amount=share(portion,winners.length,i)
+          p.stack+=amount
+          p.won+=amount
+          if(this.runouts&&amount)this.log.push((potIndex?'Side pot '+potIndex:'Main pot')+' · '+p.name+' +'+money(amount))
+          return {id:p.id,amount}
+        }).filter(a=>a.amount)
       })
-    }
+      if(this.runouts)this.runouts.push({board,pots:payouts})
+    })
     const winners=this.live.filter(p=>p.won)
     for(const p of winners)this.log.push(p.name+' · Won '+money(p.won))
-    if(!this.virtual)this.voluntaryShows()
+    if(!this.virtual&&!this.runouts)this.voluntaryShows()
     const first=winners[0]
-    this.result=winners.length>1?'Split pot · '+money(this.pot):
+    this.result=this.runouts?boards.length+' runs · '+money(this.pot):winners.length>1?'Split pot · '+money(this.pot):
       (first.id?first.name+' wins ':'You win ')+money(first.won)+(this.showdown?' · '+describe(first.score):'')
     if(this.field){
       finishRound(this.field,this.players,seats=>simulateTable(seats,this.level))

@@ -8,7 +8,7 @@ import {Game,cashOpening,names,defaults,intervals,stakes,stakesInfo,stacks,money
 import {face,ranks,suits,describe,score} from './rank.js'
 
 // Report the loaded build even while a newer offline cache is taking over.
-const version=12
+const version=13
 let readyVersion=version
 const $=s=>document.querySelector(s), app=$('#app'), modal=$('#modal')
 // Older installed versions can still write their old snapshot on pagehide.
@@ -465,7 +465,23 @@ function profilePanel(p){
   </div>`+btn('close','Back to table','primary')
 }
 
+function runSummary(){
+  const totals=game.live.filter(p=>p.won).map(p=>p.name+' +'+money(p.won)).join(' · ')
+  return `<p class="run-totals">${totals}</p>`+game.runouts.map(({board,pots},i)=>{
+    const amount=pots.flat().reduce((total,a)=>total+a.amount,0)
+    return `<section class="run-result">
+      <h3>Run ${i+1}<span>${money(amount)} chips</span></h3>
+      <div class="run-board">${board.map(c=>card(c)).join('')}</div>
+      ${amount?'':'<p>All whole chips went to earlier runs.</p>'}
+      ${pots.map((awards,j)=>awards.length?`<p>${j?'Side pot '+j:'Main pot'} · ${awards.map(a=>game.players[a.id].name+' +'+money(a.amount)).join(' · ')}</p>`:'').join('')}
+      ${game.handsForRun(i).map(({player,score,amount})=>
+        btn('view-run-'+i+'-'+player.id,`<b>${player.name} +${money(amount)}</b><span>${describe(score)} ›</span>`,'view-run',
+          `aria-label="Show ${player.name}’s winning cards on run ${i+1}"`)).join('')}
+    </section>`
+  }).join('')
+}
 function handSummary(){
+  if(game.runouts)return runSummary()
   const hands=game.winningHands
   if(!hands.length)return ''
   return `<section class="summary"><h3>${hands.length===1?'Winning hand':'Winning hands'}</h3>
@@ -547,23 +563,24 @@ function tick(){
 }
 function schedule(){
   clearTimeout(botTimer)
-  if(!inLobby&&!paused&&!modal.open&&game&&!game.ended&&game.actor!==0){
+  if(!inLobby&&!paused&&!modal.open&&game&&!game.ended&&!game.runLimit&&game.actor!==0){
     botTimer=setTimeout(()=>{
       if(modal.open||paused||inLobby)return
       game.bot();table(true)
     },game.hero.fold||!game.hero.stack?(game.lastAction?.amount?540:300):720)
   }
 }
-function table(animate=false,selected=null){
+function table(animate=false,selected=null,runIndex=0){
   if(inLobby)baseline=performance.now()
   inLobby=false
   tick();save()
   const g=game,h=g.hero,turn=!g.ended&&g.actor===0
-  const hands=g.winningHands
+  const board=g.runouts?.[runIndex]?.board??g.board
+  const hands=g.handsForRun(runIndex)
   const focus=hands.find(w=>w.player.id===selected)||hands[0]
   const l=turn?g.limits:null
   advice=turn&&account.coachOn?recommend(g.coachView(),account.coachStyle):null
-  const hand=describe(score(h.hole.concat(g.board)))
+  const hand=describe(score(h.hole.concat(board)))
   let actions='',status=''
   if(g.ended){
     status=g.result
@@ -584,7 +601,14 @@ function table(animate=false,selected=null){
       status=p.name+' shows '+p.hole.map(face).join(' ')+' · Paid '+costText(g.revealed.price)
     }
     if(!focus&&g.players.some(p=>p.shown))actions=btn('log','Shown cards','review')+actions
-    if(focus)actions=btn('log',hands.length===1?'Best five':'Winners','review')+actions
+    if(g.runouts){
+      status='Run '+(runIndex+1)+' of '+g.runouts.length+' · '+(h.won?'You won '+money(h.won)+' total':'Pot '+money(g.pot))
+      actions=btn('runs','All runs','review')+actions
+    }else if(focus)actions=btn('log',hands.length===1?'Best five':'Winners','review')+actions
+  }else if(g.runLimit){
+    status='All in · How many times?'
+    actions=Array.from({length:g.runLimit},(_,i)=>
+      btn('run-'+(i+1),['Once','Twice','3 times','4 times'][i],'run-choice')).join('')
   }else{
     status=turn?(l.call?'Your turn · '+money(l.call)+' to call':'Your turn'):g.acting.name+' is thinking…'
     const facingBet=g.current>h.round
@@ -603,8 +627,8 @@ function table(animate=false,selected=null){
       ${g.players.slice(1).map(p=>opponent(p,focus)).join('')}
       <div class="center">
         <div class="pot">${coin}Pot ${money(g.pot)}</div>
-        <div class="board">${Array.from({length:5},(_,i)=>g.board.length>i?card(g.board[i],false,focus?.cards.includes(g.board[i])):'<i>♠</i>').join('')}</div>
-        <div class="street">${focus?`<span class="winner-label">${focus.player.name} · ${describe(focus.player.score)}</span>`:`<span>${g.street}</span>${g.ended?'':actionCaption()}`}</div>
+        <div class="board">${Array.from({length:5},(_,i)=>board.length>i?card(board[i],false,focus?.cards.includes(board[i])):'<i>♠</i>').join('')}</div>
+        <div class="street">${focus?`<span class="winner-label">${focus.player.name} · ${describe(focus.score)}</span>`:g.runLimit?`<span class="winner-label">Table request · ${g.runLimit} runs</span>`:`<span>${g.street}</span>${g.ended?'':actionCaption()}`}</div>
       </div>
       <div class="pocket ${h.fold?'dim':''}">${h.hole.map(c=>card(c,false,focus?.cards.includes(c))).join('')}
         ${!g.dealer?dealer:''}${h.round&&!g.ended?'<small>'+(['Post','BB','SB'].includes(h.status)?h.status+' ':'')+money(h.round)+'</small>':''}</div>
@@ -617,6 +641,7 @@ function table(animate=false,selected=null){
     </section>
   </section>`
   if(animate)animateMove()
+  if(animate&&g.runouts)return popup('runs')
   schedule()
 }
 function heading(title){return `<header><h2 id="dialog-title">${title==='Mojo’s Poker'?'<img src="./mojo.webp" width="38" height="38" alt="">':''}${title}</h2>${circle('close','Close','close')}</header>`}
@@ -687,6 +712,8 @@ function popup(kind,seat){
       btn('coach','Coach Says · '+coachName()+' ›')+
       btn('offers','Show-card offers · '+(account.offers?'On':'Off'),'offer-toggle',`aria-pressed="${account.offers}"`)+
       btn('log','Hand log')+btn('help','How to play & install')+btn('home','Save & return to lobby')+btn('close','Resume','primary')
+  }else if(kind==='runs'){
+    html=heading('All '+game.runouts.length+' runs')+'<div class="guide">'+runSummary()+'</div>'+btn('close','Back to table','primary')
   }else if(kind==='log'){
     html=heading('Hand #'+game.hand)+`<div class="history">${handSummary()}${game.players.map(p=>sharedCards(p,true)).join('')}${game.log.map(line=>`<div>${line}</div>`).join('')}</div>`+btn('close','Close','primary')
   }else if(kind==='replace'){
@@ -696,6 +723,8 @@ function popup(kind,seat){
       <h3>Texas Hold’em</h3><p>Make your best five-card hand using any combination of your two cards and the five shared cards. The last player standing or the best hand at showdown wins.</p>
       <h3>Opponent levels</h3><p class="legend">${skills.map((label,i)=>`<span>${badge(i)} ${label}</span>`).join('')}</p>
       ${styleGuide()}
+      <h3>Run it more than once</h3><p>In cash games, once betting ends with an all-in before the river, choose one run or any number the remaining players agree to. Everyone accepts two. Aggressors and tricksters may request three or four. If you folded, the bots agree among themselves.</p>
+      <p>Each run keeps the exposed cards and draws the rest from the same deck. Each pot splits separately across runs. Earlier runs receive any odd chips. Ties split clockwise starting left of the dealer. Tap a winner under All runs to see their best five.</p>
       <h3>Showdown</h3><p>Raised community cards and gold outlines show the winning five. Open Best five or Winners to review every payout and tap a hand to highlight it on the table.</p>
       <h3>Coach Says</h3><p>Tap the suggestion on your turn to see why. Change styles or turn off advice in the game menu. To use a suggested bet size, open Raise and tap Coach, then confirm your bet. Coaching is free in all formats.</p>
       <h3>Betting</h3><p>The left button checks for free or folds when facing a bet. The middle button calls. Raise on the right opens the chip controls for bets and raises. Pot sizes use the pot after your call. Confirm the total to commit chips. Fold gives up this hand.</p>
@@ -788,6 +817,23 @@ function dispatch(a){
   if(a==='pay'&&screen==='peek'&&account.offers&&game.reveal()){
     close();table();return
   }
+  if(!inLobby&&game?.runLimit&&a.startsWith('run-')){
+    if(!modal.open&&game.chooseRuns(Number(a.slice(4)))){
+      table()
+      if(game.runouts)popup('runs')
+    }
+    return
+  }
+  if(!inLobby&&game?.runouts){
+    if(a==='runs')return popup('runs')
+    if(a.startsWith('view-run-')){
+      const [index,id]=a.slice(9).split('-').map(Number)
+      if(!game.runouts[index])return
+      close()
+      return table(false,id,index)
+    }
+  }
+  if(a==='raise'&&game?.runLimit)return
   if(a.startsWith('show')&&game?.showdown){
     close()
     table(false,Number(a.slice(4)))

@@ -46,6 +46,12 @@ export const styles={
   trickster:{name:'Trickster',bluff:[15,21,27],loose:.01,edge:.01,attack:.68,size:1,
     note:'Attacks weakness, bluffs often and sometimes checks a monster.'}
 }
+// Decide once when betting closes. No cards or outcomes inform the offer.
+export function requestedRuns(style){
+  if(style==='pressure'||style==='trickster')return Math.random()<.5?3:4
+  return 2
+}
+
 export const showTypes=['Reserved','Selective','Showboat']
 const keys=Object.keys(styles)
 export function assignTraits(players){

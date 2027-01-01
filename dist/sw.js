@@ -1,4 +1,4 @@
-const version=12
+const version=13
 // Project Pages share an origin. Only manage caches for this installation.
 const cachePrefix='mojos-poker:'+self.registration.scope+':'
 const cacheName=cachePrefix+version+'-__PAGES_COMMIT__'

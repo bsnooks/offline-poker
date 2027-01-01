@@ -559,3 +559,16 @@ button.plaque span{font-weight:700}
 #restore-error{color:#ffb4aa}
 dialog.transfer[open],dialog.confirm-transfer[open]{gap:11px}
 .transfer .overview b,.confirm-transfer .overview b{font-size:1rem;overflow-wrap:anywhere}
+
+/* Cash-game runouts */
+.actions .run-choice{font-size:clamp(.86rem,3.7vw,1rem);border-color:#8963b2}
+.run-choice:first-child{color:var(--gold);border-color:var(--gold)}
+.run-totals{font-weight:700;color:var(--lime);padding-block:4px}
+.run-result{margin-top:12px;padding:12px;background:var(--panel);border:1px solid var(--line);border-radius:16px}
+.run-result h3,.run-board,.view-run{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.run-result h3{margin:0;color:var(--gold);font-size:1rem}
+.run-result h3 span,.view-run span{font-size:.875rem;color:var(--soft)}
+.run-result .run-board{--cw:min(12vw,48px);border:0;padding:12px 0}
+.run-result p{font-size:.9rem;margin-bottom:4px}
+.run-result .view-run{width:100%;margin-top:6px;padding:0 10px;font-size:.94rem;background:var(--bg);border-radius:10px}
+.view-run b{color:var(--lime)}

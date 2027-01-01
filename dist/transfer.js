@@ -43,8 +43,29 @@ function checkGame(g){
   check(Array.isArray(g.players)&&g.players.length>=2&&g.players.length<=8)
   check(g.players.every((p,i)=>p.id===i&&whole(p.stack)&&whole(p.round)&&whole(p.paid)&&
     typeof p.name==='string'&&typeof p.status==='string'&&Array.isArray(p.hole)))
-  check(g.ended||g.players[g.actor])
+  if(g.runLimit!=null){
+    check(!g.rules.tournament&&!g.ended&&g.actor===null&&[2,3,4].includes(g.runLimit))
+    check(!g.players[0].fold&&[0,3,4].includes(g.board.length))
+  }else check(g.ended||g.players[g.actor])
   const cards=[...g.deck,...g.board,...g.players.flatMap(p=>p.hole)]
+  if(g.runouts!=null){
+    check(g.ended&&g.showdown&&!g.rules.tournament&&Array.isArray(g.runouts))
+    check([2,3,4].includes(g.runouts.length)&&[0,3,4].includes(g.sharedCount))
+    const totals=g.players.map(()=>0)
+    for(const [index,run] of g.runouts.entries()){
+      check(Array.isArray(run.board)&&run.board.length===5)
+      const shared=index?g.sharedCount:5
+      check(run.board.slice(0,shared).every((c,i)=>c===g.board[i]))
+      cards.push(...run.board.slice(shared))
+      check(Array.isArray(run.pots)&&run.pots.every(Array.isArray))
+      for(const award of run.pots.flat()){
+        check(whole(award.id)&&g.players[award.id]&&!g.players[award.id].fold&&whole(award.amount))
+        totals[award.id]+=award.amount
+      }
+    }
+    check(g.players.every(p=>p.won===totals[p.id]))
+    check(totals.reduce((sum,n)=>sum+n,0)===g.players.reduce((sum,p)=>sum+p.paid,0))
+  }
   check(cards.length===52&&new Set(cards).size===52&&cards.every(c=>whole(c)&&c<52))
   if(g.field){
     const f=g.field

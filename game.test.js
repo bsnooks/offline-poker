@@ -70,6 +70,7 @@ test('randomized play, save and restore, chips and dealing for 2–7 opponents',
    let n=0
    while(!g.ended){
     assert.ok(++n<250)
+    if(g.runLimit){g.chooseRuns(g.runLimit);break}
     assert.ok(g.active.includes(g.acting))
     const {call,min,max,raise}=g.limits,r=Math.random()
     assert.ok(call>=0)
@@ -80,7 +81,10 @@ test('randomized play, save and restore, chips and dealing for 2–7 opponents',
     assert.equal(JSON.stringify(g),state)
    }
    assert.equal(total,g.players.reduce((a,p)=>a+p.stack,0))
-   assert.equal(new Set([...g.deck,...g.board,...g.players.flatMap(p=>p.hole)]).size,52)
+   const extra=g.runouts?.slice(1).flatMap(r=>r.board.slice(g.sharedCount))??[]
+   const cards=[...g.deck,...g.board,...extra,...g.players.flatMap(p=>p.hole)]
+   assert.equal(cards.length,52)
+   assert.equal(new Set(cards).size,52)
    if(g.finished)g=new Game({...defaults,tournament,bots,players:bots+1})
    else g.deal()
   }
@@ -696,6 +700,17 @@ test('fixed action slots and stale Check protection on cash and tournament table
       assert.equal(JSON.parse(data).game.players[0].fold,true)
       handlers.pagehide()
     }
+    const g=runTable()
+    g.act(200);g.act('call');g.act('call')
+    await render(g)
+    assert.deepEqual(buttons(),[['run-1','Once',false],['run-2','Twice',false]])
+    const saved=data
+    tap('run-3');tap('call');tap('raise')
+    assert.equal(data,saved)
+    tap('run-1')
+    assert.ok(JSON.parse(data).game.ended)
+    assert.equal(JSON.parse(data).game.runouts,null)
+    handlers.pagehide()
   }finally{globalThis.setInterval=interval}
 })
 
@@ -955,6 +970,7 @@ test('Every coaching style always recommends a legal player action throughout re
     for(let h=0;h<3&&!g.finished;h++){
       if(h)g.deal()
       while(!g.ended){
+        if(g.runLimit){g.chooseRuns(1);break}
         const v=g.coachView()
         if(g.actor===0){
           turns++
@@ -1463,4 +1479,167 @@ test('two independent installs can preview, cancel, restore, resume and undo a t
     globalThis.setInterval=interval
     navigator.clipboard=oldClipboard
   }
+})
+
+function runTable(amounts=[50,200]){
+  const game=new Game({...defaults,bots:amounts.length},{dealer:0,amounts})
+  game.players[1].style='pressure'
+  game.players[2].style='rock'
+  return game
+}
+
+test('the last caller limits the offer, and running once deals the usual single board',()=>{
+  const g=runTable()
+  const deck=g.deck.slice()
+  g.act(200);g.act('call')
+  assert.equal(g.actor,2)
+  assert.equal(g.runLimit,null)
+  assert.equal(g.chooseRuns(2),false)
+  g.act('call')
+  assert.equal(g.actor,null)
+  assert.equal(g.runLimit,2)
+  assert.equal(g.coachView(),null)
+  assert.equal(g.headsUp,false)
+  const pending=JSON.stringify(g)
+  g.bot();g.act('fold')
+  for(const invalid of [0,1.5,3,4])assert.equal(g.chooseRuns(invalid),false)
+  assert.equal(JSON.stringify(g),pending)
+  assert.deepEqual(g.deck,deck)
+  assert.deepEqual(g.board,[])
+  assert.equal(g.chooseRuns(1),true)
+  assert.deepEqual(g.board,[...deck.slice(-3),deck.at(-4),deck.at(-5)])
+  assert.ok(g.ended&&g.showdown)
+  assert.equal(g.runouts,null)
+  assert.equal(g.chooseRuns(2),false)
+  assert.equal(g.players.reduce((sum,p)=>sum+p.stack,0),450)
+})
+
+test('only players still in the pot negotiate, including a bots-only showdown',()=>{
+  const g=runTable()
+  g.act(200);g.act('call')
+  withRoll(.9,()=>g.act('fold'))
+  assert.equal(g.runLimit,4)
+  assert.equal(g.hero.stack,150)
+  assert.equal(g.pot,102)
+  assert.equal(g.chooseRuns(2),true)
+  assert.deepEqual(g.runouts.map(r=>r.pots.flat().reduce((sum,a)=>sum+a.amount,0)),[51,51])
+  assert.equal(g.players[2].won,0)
+  assert.equal(g.players.reduce((sum,p)=>sum+p.stack,0),450)
+
+  const bots=runTable([200,200])
+  bots.act('fold');bots.act(200);bots.act('call')
+  assert.ok(bots.ended)
+  assert.equal(bots.runLimit,null)
+  assert.equal(bots.runouts.length,2)
+  assert.equal(bots.hero.won,0)
+})
+
+test('deep stacks finish betting before three runs share the flop and draw six distinct cards',()=>{
+  const g=runTable()
+  g.players[2].style='trickster'
+  g.act('call');g.act(50);g.act('call');g.act('call')
+  const flop=g.board.slice(),deck=g.deck.slice()
+  assert.equal(flop.length,3)
+  assert.equal(g.runLimit,null)
+  assert.equal(g.actor,2)
+  g.act(g.limits.max)
+  assert.equal(g.actor,0)
+  assert.equal(g.runLimit,null)
+  withRoll(.1,()=>g.act('call'))
+  assert.equal(g.runLimit,3)
+  assert.equal(g.chooseRuns(3),true)
+  for(const r of g.runouts){
+    assert.deepEqual(r.board,[...flop,deck.pop(),deck.pop()])
+    assert.deepEqual(r.pots.map(p=>p.reduce((sum,a)=>sum+a.amount,0)),[50,100])
+  }
+  assert.deepEqual(g.deck,deck)
+  g.deal()
+  assert.equal(g.runLimit,null)
+  assert.equal(g.runouts,null)
+  assert.equal(g.sharedCount,0)
+})
+
+test('uncontested bets, river all-ins and tournament all-ins have no run choice',()=>{
+  const fold=runTable()
+  fold.act(200);fold.act('fold');fold.act('fold')
+  const river=runTable([200,200])
+  for(let i=0;i<9;i++)river.act('call')
+  assert.equal(river.board.length,5)
+  const tournament=new Game({...defaults,tournament:true,players:4})
+  for(const g of [river,tournament]){
+    g.act(g.limits.max)
+    for(let i=1;i<g.players.length;i++)g.act('call')
+    assert.ok(g.showdown)
+  }
+  for(const g of [fold,river,tournament]){
+    assert.ok(g.ended)
+    assert.equal(g.runLimit,null)
+    assert.equal(g.runouts,null)
+  }
+})
+
+// Known turn, final seat folded. The deck deals the supplied rivers in order.
+function scriptedTurn(paid,hands,board,rivers){
+  const g=runTable(paid.slice(1).map(()=>200))
+  g.players.forEach((p,i)=>Object.assign(p,{hole:hands[i],paid:paid[i],stack:0,round:0,
+    fold:i===paid.length-1,style:i===paid.length-1?'rock':'pressure'}))
+  g.board=board
+  const used=new Set([...hands.flat(),...board,...rivers])
+  g.deck=Array.from({length:52},(_,i)=>i).filter(c=>!used.has(c)).concat(rivers.slice().reverse())
+  withRoll(.9,()=>g.advance(0))
+  assert.equal(g.runLimit,4)
+  assert.ok(g.chooseRuns(rivers.length))
+  return g
+}
+
+test('four rivers award the main and two side pots independently, refund excess and preserve dead money',()=>{
+  // AA, KK, QQ, JJ and folded TT. A blank, then a king, queen and jack.
+  const hands=Array.from({length:5},(_,i)=>[12-i,25-i])
+  const g=scriptedTurn([5,10,15,18,3],hands,[0,14,31,46],[6,50,49,48])
+  assert.equal(g.pot,48)
+  assert.deepEqual(g.runouts.map(r=>r.pots.map(p=>p.map(a=>[a.id,a.amount]))),[
+    [[[0,6]],[[1,4]],[[2,3]]],
+    [[[1,6]],[[1,4]],[[2,3]]],
+    [[[2,6]],[[2,4]],[[2,2]]],
+    [[[3,5]],[[3,3]],[[3,2]]]
+  ])
+  assert.deepEqual(g.players.map(p=>p.won),[6,14,18,10,0])
+  assert.deepEqual(g.players.map(p=>p.stack),[6,14,18,13,0])
+  for(const [i,r] of g.runouts.entries()){
+    const [winner]=g.handsForRun(i)
+    assert.equal(winner.player.id,i)
+    assert.deepEqual(winner.cards,bestFive(hands[i],r.board))
+    assert.equal(winner.score,score(winner.cards))
+  }
+})
+
+test('board ties split each pot clockwise after the odd chip goes to the first run',()=>{
+  const hands=Array.from({length:4},(_,i)=>[13+i,26+i])
+  const g=scriptedTurn([3,6,6,2],hands,[8,9,10,11],[12,7])
+  assert.deepEqual(g.runouts.map(r=>r.pots.map(p=>p.map(a=>[a.id,a.amount]))),[
+    [[[1,2],[2,2],[0,2]],[[1,2],[2,1]]],
+    [[[1,2],[2,2],[0,1]],[[1,2],[2,1]]]
+  ])
+  assert.deepEqual(g.players.map(p=>p.stack),[3,8,6,0])
+})
+
+test('transfer preserves pending consent and paid boards without redealing or crediting twice',async()=>{
+  const {encodeSave,decodeSave}=await import('./dist/transfer.js')
+  const account=new Account(),config={...defaults,bots:2}
+  const game=account.start(config,null,{dealer:0,amounts:[50,200]})
+  game.players[1].style='pressure';game.players[2].style='trickster'
+  game.act(200);game.act('call')
+  withRoll(.9,()=>game.act('call'))
+  const pending=decodeSave(encodeSave({game,config,account}))
+  assert.equal(pending.game.runLimit,4)
+  assert.ok(pending.game.chooseRuns(4))
+  const loaded=decodeSave(encodeSave(pending))
+  assert.deepEqual(loaded.game.runouts,pending.game.runouts)
+  assert.equal(loaded.game.chooseRuns(4),false)
+  assert.equal(loaded.account.balance,account.balance)
+  assert.ok(loaded.account.cashOut(loaded.game))
+  assert.equal(loaded.account.balance,account.balance+pending.game.hero.won)
+  const runs=pending.game.runouts
+  runs[1].board[0]=runs[0].board[0]
+  assert.throws(()=>decodeSave(encodeSave(pending)))
 })
