@@ -1643,3 +1643,70 @@ test('transfer preserves pending consent and paid boards without redealing or cr
   runs[1].board[0]=runs[0].board[0]
   assert.throws(()=>decodeSave(encodeSave(pending)))
 })
+
+test('cash runouts reveal only new streets, then show winners, then the summary',async t=>{
+  const handlers={},nodes={},timers=new Map()
+  const listen=(k,fn)=>handlers[k]=fn
+  const element=k=>nodes[k]??={addEventListener:listen,showModal(){this.open=true},close(){this.open=false}}
+  const tap=action=>handlers.click({detail:1,target:{closest:()=>({dataset:{do:action}})}})
+  const step=()=>{
+    assert.equal(timers.size,1)
+    const [[fn,delay]]=timers
+    assert.ok(delay>0)
+    timers.delete(fn)
+    fn()
+  }
+  let data
+  const {document,window,localStorage}=globalThis
+  t.after(()=>Object.assign(globalThis,{document,window,localStorage}))
+  globalThis.document={addEventListener:listen,querySelector:element}
+  globalThis.window={addEventListener:listen}
+  globalThis.localStorage={getItem:()=>data,setItem:(key,value)=>data=value}
+  t.mock.method(globalThis,'setInterval',()=>0)
+  t.mock.method(globalThis,'setTimeout',(fn,delay)=>{timers.set(fn,delay);return fn})
+  t.mock.method(globalThis,'clearTimeout',fn=>timers.delete(fn))
+  const felt=()=>element('.table').innerHTML
+  const board=()=>felt().split('<div class="board')[1].split('</div>')[0]
+  const modal=element('#modal')
+  for(const shared of [0,3,4]){
+    const game=runTable([200,200])
+    for(let i=0;i<(shared===4?6:shared===3?3:0);i++)game.act('call')
+    game.act(game.limits.max);game.act('call');game.act('call')
+    assert.equal(game.board.length,shared)
+    data=JSON.stringify({game,account:new Account(),config:game.rules})
+    await import('./dist/app.js?playback'+shared)
+    tap('resume');tap('run-2')
+    assert.match(felt(),/Run it <em>2<\/em> times/)
+    const settled=data
+    assert.equal(JSON.parse(settled).game.runouts.length,2)
+    tap('deal');tap('log')
+    handlers.pagehide()
+    assert.equal(timers.size,0)
+    handlers.pageshow()
+    for(let i=0;i<2;i++){
+      for(const count of [shared,...[3,4,5].filter(n=>n>shared)]){
+        step()
+        assert.equal(element('.run-number').textContent,'Run '+(i+1)+' of 2')
+        assert.equal((board().match(/class="card /g)??[]).length,count)
+        assert.equal(felt().match(/class="card [^"]*little/g).length,4)
+        assert.doesNotMatch(felt(),/winner-label|class="card used|class="seat [^"]*won/)
+        assert.ok(!modal.open)
+      }
+      step()
+      assert.match(felt(),/winner-label/)
+      assert.equal(felt().match(/class="card used/g).length,5)
+      assert.ok(!modal.open)
+    }
+    step()
+    assert.ok(modal.open)
+    assert.equal(modal.innerHTML.match(/class="run-result"/g).length,2)
+    tap('replay-runs')
+    assert.ok(!modal.open)
+    step()
+    tap('skip-runs')
+    assert.ok(modal.open)
+    assert.equal(timers.size,0)
+    assert.equal(data,settled)
+    tap('close')
+  }
+})
