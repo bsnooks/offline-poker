@@ -572,3 +572,37 @@ dialog.transfer[open],dialog.confirm-transfer[open]{gap:11px}
 .run-result p{font-size:.9rem;margin-bottom:4px}
 .run-result .view-run{width:100%;margin-top:6px;padding:0 10px;font-size:.94rem;background:var(--bg);border-radius:10px}
 .view-run b{color:var(--lime)}
+
+/* Keep the controls stationary while streets are dealt on the felt. */
+.playback .bar{justify-content:center}
+.playback .bar>div{gap:7px}
+.run-number{font-size:clamp(16px,2.2dvh,22px)}
+.bar .run-track{display:flex;gap:6px}
+.run-track i{width:clamp(24px,6vw,42px);height:4px;border-radius:4px;background:var(--line)}
+.run-track .current{background:var(--gold);box-shadow:0 0 9px #ffce6280}
+.run-track .done{background:var(--lime)}
+.run-splash{position:absolute;display:flex;align-items:center;justify-content:center;gap:.23em;white-space:nowrap;z-index:1;
+  font:italic 900 clamp(22px,min(7.8cqw,6.2cqh),46px)/1 var(--serif);letter-spacing:-.04em;
+  color:var(--white);text-shadow:0 .07em #542577,0 .13em .2em #0009;
+  padding:.25em .8em .32em;background:linear-gradient(90deg,transparent,#1c1034ee 16%,#361453 50%,#1c1034ee 84%,transparent);
+  border-block:1px solid;border-image:linear-gradient(90deg,transparent,var(--gold),transparent) 1}
+.run-splash em{font-size:1.5em;color:var(--gold)}
+.run-splash+.board{visibility:hidden}
+@media(prefers-reduced-motion:no-preference){
+  .run-splash{animation:run-intro 1.35s ease both}
+  .deal-3 .card,.deal-4 .card:nth-child(4),.deal-5 .card:nth-child(5){animation:run-deal .4s cubic-bezier(.22,.78,.3,1) both}
+  .deal-3 .card:nth-child(2){animation-delay:.09s}
+  .deal-3 .card:nth-child(3){animation-delay:.18s}
+  .playback .board .used{animation:run-lift .3s ease-out}
+}
+@keyframes run-intro{
+  0%{opacity:0;transform:scale(.65) rotate(-6deg)}
+  23%{opacity:1;transform:scale(1.06)}
+  37%,83%{opacity:1;transform:scale(1)}
+  100%{opacity:0;transform:scale(1.1)}
+}
+@keyframes run-deal{
+  from{opacity:0;transform:perspective(300px) translateY(-20%) rotateY(-95deg)}
+  to{opacity:1;transform:perspective(300px) translateY(0) rotateY(0)}
+}
+@keyframes run-lift{from{transform:translateY(0);box-shadow:none}}

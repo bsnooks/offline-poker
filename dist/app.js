@@ -8,7 +8,7 @@ import {Game,cashOpening,names,defaults,intervals,stakes,stakesInfo,stacks,money
 import {face,ranks,suits,describe,score} from './rank.js'
 
 // Report the loaded build even while a newer offline cache is taking over.
-const version=13
+const version=14
 let readyVersion=version
 const $=s=>document.querySelector(s), app=$('#app'), modal=$('#modal')
 // Older installed versions can still write their old snapshot on pagehide.
@@ -465,10 +465,11 @@ function profilePanel(p){
   </div>`+btn('close','Back to table','primary')
 }
 
+const runShare=run=>run.pots.flat().reduce((total,a)=>total+a.amount,0)
 function runSummary(){
   const totals=game.live.filter(p=>p.won).map(p=>p.name+' +'+money(p.won)).join(' · ')
-  return `<p class="run-totals">${totals}</p>`+game.runouts.map(({board,pots},i)=>{
-    const amount=pots.flat().reduce((total,a)=>total+a.amount,0)
+  return `<p class="run-totals">${totals}</p>`+game.runouts.map((run,i)=>{
+    const {board,pots}=run,amount=runShare(run)
     return `<section class="run-result">
       <h3>Run ${i+1}<span>${money(amount)} chips</span></h3>
       <div class="run-board">${board.map(c=>card(c)).join('')}</div>
@@ -530,18 +531,30 @@ function animateMove(){
   pot.animate([{transform:'scale(1)'},{transform:'scale(1.09)'},{transform:'scale(1)'}],{delay:360,duration:230})
 }
 
-function opponent(p,focus){
+function playbackChips(p,award){
+  if(award)return '+'+money(award)
+  const before=p.stack-p.won
+  return before?money(before):'All in'
+}
+function opponent(p,focus,frame){
   const active=!game.ended&&game.actor===p.id
   const playing=p.hole.length&&!p.fold
   const shown=game.ended&&p.shown
   const reveal=shown||playing&&(game.showdown||game.revealed?.id===p.id)
   const bet=!game.ended&&playing&&p.round
-  const tag=shown?shown.tag:game.ended&&p.won?'+'+money(p.won):game.ended&&playing?(p.stack?'':'Out'):p.status.replace('Raise to','Raise')+(bet?' '+money(p.round):'')
+  const won=frame?frame.awards[p.id]:p.won
+  const chips=frame?playbackChips(p,won):money(p.stack)
+  let tag=''
+  if(!frame){
+    if(shown)tag=shown.tag
+    else if(game.ended&&playing)tag=won?'+'+money(won):p.stack?'':'Out'
+    else tag=p.status.replace('Raise to','Raise')+(bet?' '+money(p.round):'')
+  }
   const cards=reveal?p.hole.map(c=>card(c,true,focus?.cards.includes(c))).join(''):playing?'<i></i><i></i>':''
-  return `<div class="seat s${p.id} ${active?'active':''} ${shown?'showing':playing?'':'dim'} ${p.won?'won':''}">
+  return `<div class="seat s${p.id} ${active?'active':''} ${shown?'showing':playing?'':'dim'} ${won?'won':''}">
     <div class="backs">${cards}</div>
-    ${btn('player-'+p.id,`${emblem(p.style)}<b>${badge(p.skill)}${p.name}</b><span>${money(p.stack)}</span>`,'plaque',
-      `aria-haspopup="dialog" aria-label="${p.name}, ${money(p.stack)} chips, ${skills[p.skill]}, ${styles[p.style].name}. View profile"`)}
+    ${btn('player-'+p.id,`${emblem(p.style)}<b>${badge(p.skill)}${p.name}</b><span>${chips}</span>`,'plaque',
+      frame?'inert':`aria-haspopup="dialog" aria-label="${p.name}, ${chips} chips, ${skills[p.skill]}, ${styles[p.style].name}. View profile"`)}
     ${p.id===game.dealer?dealer:''}${tag?`<small>${tag}</small>`:''}
   </div>`
 }
@@ -570,10 +583,97 @@ function schedule(){
     },game.hero.fold||!game.hero.stack?(game.lastAction?.amount?540:300):720)
   }
 }
+function felt(board,focus,frame){
+  const g=game,h=g.hero
+  let caption
+  if(focus)caption=`<span class="winner-label">${focus.player.name} · ${describe(focus.score)}</span>`
+  else if(g.runLimit)caption=`<span class="winner-label">Table request · ${g.runLimit} runs</span>`
+  else if(frame)caption=`<span>${frame.street}</span>`
+  else caption=`<span>${g.street}</span>${g.ended?'':actionCaption()}`
+  return `<div class="felt"></div>
+      ${g.players.slice(1).map(p=>opponent(p,focus,frame)).join('')}
+      <div class="center">
+        <div class="pot">${coin}${frame&&!frame.splash?'Share '+money(frame.share):'Pot '+money(g.pot)}</div>
+        ${frame?.splash?`<div class="run-splash">Run it <em>${g.runouts.length}</em> times</div>`:''}
+        <div class="board${frame?.dealing?' deal-'+board.length:''}">${Array.from({length:5},(_,i)=>board.length>i?card(board[i],false,focus?.cards.includes(board[i])):'<i>♠</i>').join('')}</div>
+        <div class="street">${caption}</div>
+      </div>
+      <div class="pocket ${h.fold?'dim':''}">${h.hole.map(c=>card(c,false,focus?.cards.includes(c))).join('')}
+        ${!g.dealer?dealer:''}${h.round&&!g.ended?'<small>'+(['Post','BB','SB'].includes(h.status)?h.status+' ':'')+money(h.round)+'</small>':''}</div>`
+}
+
+// The hand is already saved and settled. Only the visible cards and this
+// board's awards change during playback, even on a replay after a reload.
+let playback=null
+function* runFrames(g){
+  const shared=g.sharedCount
+  yield {index:0,count:shared,splash:true,street:'All in',delay:1350}
+  for(const [index,run] of g.runouts.entries()){
+    const base={index,share:runShare(run)}
+    yield {...base,count:shared,street:'Run '+(index+1),delay:550}
+    for(const [count,street] of [[3,'Flop'],[4,'Turn'],[5,'River']]){
+      if(count>shared)yield {...base,count,street,dealing:true,delay:count===3?1150:950}
+    }
+    yield {...base,count:5,street:'Showdown',show:true,delay:1750}
+  }
+}
+function playRuns(){
+  clearTimeout(botTimer)
+  advice=null
+  const g=game
+  playback={frames:runFrames(g)}
+  app.innerHTML=`<section class="game playback">
+    <header class="bar"><div><b class="run-number"></b><div class="run-track" aria-hidden="true"></div></div></header>
+    <div class="table count${g.players.length-1}${g.big>=100?' series-table':''}"></div>
+    <div class="hero"><b><img src="./mojo.webp" alt="" width="28" height="28">You ${coin} <strong></strong></b>
+      <span></span></div>
+    <section class="controls">
+      <div class="play-line"><div class="status" role="status"></div></div>
+      <div class="actions">${btn('skip-runs','Skip to results','review')}</div>
+    </section>
+  </section>`
+  nextFrame()
+}
+function nextFrame(){
+  const frame=playback.frames.next().value
+  if(!frame)return finishRuns()
+  playback.delay=frame.delay
+  const {index,count,show,splash}=frame
+  const g=game,h=g.hero,n=g.runouts.length
+  const board=g.runouts[index].board.slice(0,count)
+  const hands=show?g.handsForRun(index):[]
+  frame.awards=Object.fromEntries(hands.map(w=>[w.player.id,w.amount]))
+  $('.table').innerHTML=felt(board,hands[0],frame)
+  $('.run-number').textContent=splash?'Cash game · #'+g.hand:'Run '+(index+1)+' of '+n
+  $('.run-track').innerHTML=g.runouts.map((_,i)=>`<i class="${splash||i>index?'':i===index?'current':'done'}"></i>`).join('')
+  $('.hero span').textContent=h.fold?'Folded':describe(score(h.hole.concat(board)))
+  $('.hero strong').textContent=playbackChips(h,frame.awards[0])
+  let status=g.live.length+' players · Pot '+money(g.pot)
+  if(splash)status=g.live.length+' players remaining'
+  if(show){
+    if(!hands.length)status='No whole chips'
+    else if(hands.length===1)status=hands[0].player.name+' +'+money(frame.share)
+    else status='Split pot · '+money(frame.share)
+  }
+  $('.status').textContent=status
+  scheduleFrame()
+}
+function scheduleFrame(){
+  if(!playback)return
+  clearTimeout(playback.timer)
+  if(!paused)playback.timer=setTimeout(nextFrame,playback.delay)
+}
+function finishRuns(){
+  clearTimeout(playback.timer)
+  playback=null
+  table(false,null,game.runouts.length-1)
+  popup('runs')
+}
 function table(animate=false,selected=null,runIndex=0){
   if(inLobby)baseline=performance.now()
   inLobby=false
   tick();save()
+  if(animate&&game.runouts)return playRuns()
   const g=game,h=g.hero,turn=!g.ended&&g.actor===0
   const board=g.runouts?.[runIndex]?.board??g.board
   const hands=g.handsForRun(runIndex)
@@ -623,15 +723,7 @@ function table(animate=false,selected=null,runIndex=0){
       <span>${money(g.big/2)} / ${money(g.big)} ${g.rules.tournament?' · <span id="clock">'+clockText()+'</span>':'blinds'}</span></div>`}
       ${circle('log','Hand log','log')}</header>
     <div class="table count${g.players.length-1}${g.field||g.big>=100?' series-table':''}">
-      <div class="felt"></div>
-      ${g.players.slice(1).map(p=>opponent(p,focus)).join('')}
-      <div class="center">
-        <div class="pot">${coin}Pot ${money(g.pot)}</div>
-        <div class="board">${Array.from({length:5},(_,i)=>board.length>i?card(board[i],false,focus?.cards.includes(board[i])):'<i>♠</i>').join('')}</div>
-        <div class="street">${focus?`<span class="winner-label">${focus.player.name} · ${describe(focus.score)}</span>`:g.runLimit?`<span class="winner-label">Table request · ${g.runLimit} runs</span>`:`<span>${g.street}</span>${g.ended?'':actionCaption()}`}</div>
-      </div>
-      <div class="pocket ${h.fold?'dim':''}">${h.hole.map(c=>card(c,false,focus?.cards.includes(c))).join('')}
-        ${!g.dealer?dealer:''}${h.round&&!g.ended?'<small>'+(['Post','BB','SB'].includes(h.status)?h.status+' ':'')+money(h.round)+'</small>':''}</div>
+      ${felt(board,focus)}
     </div>
     <div class="hero"><b><img src="./mojo.webp" alt="" width="28" height="28">You ${coin} <strong>${money(h.stack)}</strong></b>
       <span>${h.fold?'Folded':hand}</span></div>
@@ -641,7 +733,6 @@ function table(animate=false,selected=null,runIndex=0){
     </section>
   </section>`
   if(animate)animateMove()
-  if(animate&&g.runouts)return popup('runs')
   schedule()
 }
 function heading(title){return `<header><h2 id="dialog-title">${title==='Mojo’s Poker'?'<img src="./mojo.webp" width="38" height="38" alt="">':''}${title}</h2>${circle('close','Close','close')}</header>`}
@@ -713,7 +804,8 @@ function popup(kind,seat){
       btn('offers','Show-card offers · '+(account.offers?'On':'Off'),'offer-toggle',`aria-pressed="${account.offers}"`)+
       btn('log','Hand log')+btn('help','How to play & install')+btn('home','Save & return to lobby')+btn('close','Resume','primary')
   }else if(kind==='runs'){
-    html=heading('All '+game.runouts.length+' runs')+'<div class="guide">'+runSummary()+'</div>'+btn('close','Back to table','primary')
+    html=heading('All '+game.runouts.length+' runs')+'<div class="guide">'+runSummary()+
+      '</div><div class="bank-actions">'+btn('replay-runs','Replay')+btn('close','Back to table','primary')+'</div>'
   }else if(kind==='log'){
     html=heading('Hand #'+game.hand)+`<div class="history">${handSummary()}${game.players.map(p=>sharedCards(p,true)).join('')}${game.log.map(line=>`<div>${line}</div>`).join('')}</div>`+btn('close','Close','primary')
   }else if(kind==='replace'){
@@ -724,7 +816,7 @@ function popup(kind,seat){
       <h3>Opponent levels</h3><p class="legend">${skills.map((label,i)=>`<span>${badge(i)} ${label}</span>`).join('')}</p>
       ${styleGuide()}
       <h3>Run it more than once</h3><p>In cash games, once betting ends with an all-in before the river, choose one run or any number the remaining players agree to. Everyone accepts two. Aggressors and tricksters may request three or four. If you folded, the bots agree among themselves.</p>
-      <p>Each run keeps the exposed cards and draws the rest from the same deck. Each pot splits separately across runs. Earlier runs receive any odd chips. Ties split clockwise starting left of the dealer. Tap a winner under All runs to see their best five.</p>
+      <p>Each run keeps the exposed cards and draws the rest from the same deck. Each pot splits separately across runs. Earlier runs receive any odd chips. Ties split clockwise starting left of the dealer. Use Skip to results to jump to the summary. Tap Replay to watch again or tap a winner to see their best five.</p>
       <h3>Showdown</h3><p>Raised community cards and gold outlines show the winning five. Open Best five or Winners to review every payout and tap a hand to highlight it on the table.</p>
       <h3>Coach Says</h3><p>Tap the suggestion on your turn to see why. Change styles or turn off advice in the game menu. To use a suggested bet size, open Raise and tap Coach, then confirm your bet. Coaching is free in all formats.</p>
       <h3>Betting</h3><p>The left button checks for free or folds when facing a bet. The middle button calls. Raise on the right opens the chip controls for bets and raises. Pot sizes use the pot after your call. Confirm the total to commit chips. Fold gives up this hand.</p>
@@ -760,6 +852,10 @@ function close(){
   schedule()
 }
 function dispatch(a){
+  if(playback){
+    if(a==='skip-runs')finishRuns()
+    return
+  }
   const r=config
   if(a==='update'&&inLobby&&readyVersion>version)return location.reload()
   if(a==='close')return close()
@@ -818,14 +914,15 @@ function dispatch(a){
     close();table();return
   }
   if(!inLobby&&game?.runLimit&&a.startsWith('run-')){
-    if(!modal.open&&game.chooseRuns(Number(a.slice(4)))){
-      table()
-      if(game.runouts)popup('runs')
-    }
+    if(!modal.open&&game.chooseRuns(Number(a.slice(4))))table(!!game.runouts)
     return
   }
   if(!inLobby&&game?.runouts){
     if(a==='runs')return popup('runs')
+    if(a==='replay-runs'&&screen==='runs'){
+      close()
+      return playRuns()
+    }
     if(a.startsWith('view-run-')){
       const [index,id]=a.slice(9).split('-').map(Number)
       if(!game.runouts[index])return
@@ -911,8 +1008,8 @@ document.addEventListener('click',event=>{
   if(inLobby&&!modal.open&&event.detail===0)document.querySelector('[data-do="'+a+'"]')?.focus()
 })
 modal.addEventListener('cancel',event=>{event.preventDefault();close()})
-function suspend(){tick();paused=true;clearTimeout(botTimer);save()}
-function wake(){baseline=performance.now();paused=false;schedule()}
+function suspend(){tick();paused=true;clearTimeout(botTimer);scheduleFrame();save()}
+function wake(){baseline=performance.now();paused=false;schedule();scheduleFrame()}
 document.addEventListener('visibilitychange',()=>document.hidden?suspend():wake())
 window.addEventListener('pagehide',suspend)
 window.addEventListener('pageshow',wake)
